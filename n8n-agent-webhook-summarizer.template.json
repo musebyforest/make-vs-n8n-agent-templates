@@ -1,0 +1,409 @@
+{
+  "name": "Agent webhook summarizer",
+  "nodes": [
+    {
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "agent-summarizer",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "ad1d50b9-9970-4211-a935-a565d9b84662"
+    },
+    {
+      "name": "Validate input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "\nfunction hashStr(s){let h1=0xdeadbeef,h2=0x41c6ce57;for(let i=0;i<s.length;i++){const c=s.charCodeAt(i);h1=Math.imul(h1^c,2654435761);h2=Math.imul(h2^c,1597334677);}h1=Math.imul(h1^(h1>>>16),2246822507)^Math.imul(h2^(h2>>>13),3266489909);h2=Math.imul(h2^(h2>>>16),2246822507)^Math.imul(h1^(h1>>>13),3266489909);return (h2>>>0).toString(16).padStart(8,'0')+(h1>>>0).toString(16).padStart(8,'0');}\n\nconst body = $input.first().json.body ?? $input.first().json;\nconst text = body && typeof body.text === 'string' ? body.text.trim() : '';\nif (!text) {\n  return [{ json: { valid: false, error: 'missing_or_empty_text', detail: 'POST JSON with a non-empty string field \"text\".' } }];\n}\nreturn [{ json: { valid: true, text, dedupe_key: hashStr(text) } }];\n"
+      },
+      "id": "c7ae595f-0838-406e-8d83-8a310eb75f3f"
+    },
+    {
+      "name": "Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "1b579a8f-5832-4915-8e7d-60e2fb6063f1"
+    },
+    {
+      "name": "Dedupe check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "jsCode": "\nconst sd = $getWorkflowStaticData('global');\nsd.seen = sd.seen || {};\nconst item = $input.first().json;\nif (sd.seen[item.dedupe_key]) {\n  return [{ json: { ...item, duplicate: true, cached: sd.seen[item.dedupe_key] } }];\n}\nreturn [{ json: { ...item, duplicate: false } }];\n"
+      },
+      "id": "e69baf2d-519c-4f34-a091-836d0b0fbca0"
+    },
+    {
+      "name": "Duplicate?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.duplicate }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "1bc76d84-b7ee-40f4-87a3-65003ff75c9c"
+    },
+    {
+      "name": "Respond duplicate (cached)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1100,
+        -160
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ summary: $json.cached.summary, sentiment: $json.cached.sentiment, next_action: $json.cached.next_action, dedupe_key: $json.dedupe_key, duplicate: true }) }}",
+        "options": {}
+      },
+      "id": "5d036be5-f5a9-4c3c-8de7-62e0e72924cc"
+    },
+    {
+      "name": "LLM (Z.AI GLM-4.5-Flash)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        80
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.z.ai/api/paas/v4/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  model: 'glm-4.5-flash',\n  thinking: { type: 'disabled' },\n  max_tokens: 512,\n  temperature: 0.2,\n  messages: [\n    { role: 'system', content: 'You summarize text for an AI agent pipeline. Reply with ONLY a JSON object with keys summary (string, max 2 sentences), sentiment (positive, neutral, or negative), next_action (string, one concrete next step). No markdown, no extra text.' },\n    { role: 'user', content: $json.text }\n  ]\n}) }}",
+        "options": {
+          "timeout": 90000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": null,
+          "name": "ZAI Header Auth \u2014 create your own (Header Auth: Authorization: Bearer <YOUR_ZAI_API_KEY>)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "id": "e01bd12d-5bae-4fd0-aade-788209bb653b"
+    },
+    {
+      "name": "Parse LLM JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "jsCode": "\nconst prev = $('Validate input').first().json;\nconst resp = $input.first().json;\nlet content = '';\ntry { content = resp.choices[0].message.content || ''; } catch (e) { content = ''; }\nlet parsed = null;\nconst cleaned = content.replace(/```json/gi, '').replace(/```/g, '').trim();\ntry { parsed = JSON.parse(cleaned); } catch (e) {\n  const m = cleaned.match(/\\{[\\s\\S]*\\}/);\n  if (m) { try { parsed = JSON.parse(m[0]); } catch (e2) { parsed = null; } }\n}\nif (!parsed || typeof parsed.summary !== 'string') {\n  return [{ json: { ok: false, error: 'llm_bad_json', detail: 'LLM reply was not the expected JSON.', dedupe_key: prev.dedupe_key } }];\n}\nreturn [{ json: { ok: true, summary: parsed.summary, sentiment: parsed.sentiment || 'neutral', next_action: parsed.next_action || '', dedupe_key: prev.dedupe_key, duplicate: false } }];\n"
+      },
+      "id": "df9b9e1b-cfcf-4a09-a23b-2ab830d3bc48"
+    },
+    {
+      "name": "Parse OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "3190b9f9-e9e9-497b-9b1f-deff0d490ac9"
+    },
+    {
+      "name": "Store result (dedupe)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        -80
+      ],
+      "parameters": {
+        "jsCode": "\nconst sd = $getWorkflowStaticData('global');\nsd.seen = sd.seen || {};\nconst item = $input.first().json;\nsd.seen[item.dedupe_key] = { summary: item.summary, sentiment: item.sentiment, next_action: item.next_action };\nreturn [{ json: item }];\n"
+      },
+      "id": "17693b34-68a0-4240-a7fc-bb4ecdcdd376"
+    },
+    {
+      "name": "Respond success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1980,
+        -80
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ summary: $json.summary, sentiment: $json.sentiment, next_action: $json.next_action, dedupe_key: $json.dedupe_key, duplicate: false }) }}",
+        "options": {}
+      },
+      "id": "9bde8a5f-e92c-4d97-871f-1d12f311bea0"
+    },
+    {
+      "name": "Respond 502 (error branch)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1760,
+        200
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ error: $json.error || 'upstream_error', detail: $json.detail || 'The summarizer failed upstream; safe to retry.', dedupe_key: $json.dedupe_key || null }) }}",
+        "options": {
+          "responseCode": 502
+        }
+      },
+      "id": "dd2877fb-0388-466a-9347-b2188943f210"
+    },
+    {
+      "name": "Respond 400 (bad input)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        440,
+        220
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ error: $json.error, detail: $json.detail }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "eebc214b-5373-4f08-8cba-8495c58b1f32"
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate input": {
+      "main": [
+        [
+          {
+            "node": "Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid?": {
+      "main": [
+        [
+          {
+            "node": "Dedupe check",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 400 (bad input)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse LLM JSON": {
+      "main": [
+        [
+          {
+            "node": "Parse OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse OK?": {
+      "main": [
+        [
+          {
+            "node": "Store result (dedupe)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 502 (error branch)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM (Z.AI GLM-4.5-Flash)": {
+      "main": [
+        [
+          {
+            "node": "Parse LLM JSON",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 502 (error branch)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dedupe check": {
+      "main": [
+        [
+          {
+            "node": "Duplicate?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Duplicate?": {
+      "main": [
+        [
+          {
+            "node": "Respond duplicate (cached)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "LLM (Z.AI GLM-4.5-Flash)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store result (dedupe)": {
+      "main": [
+        [
+          {
+            "node": "Respond success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}
